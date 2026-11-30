@@ -113,6 +113,7 @@ The website uses Google Analytics only after a visitor accepts (`assets/consent.
 
 Published files are never edited. A change means a new file (e.g. `monthly-bars-1.3.0.js`), a new SRI hash and a new snippet.
 
+- **1.5.15** – **Segment Change Finder**: matches column names more loosely (ignoring punctuation, then a bracketed part like "(Group)") and reads MicroStrategy's shown attribute names too, so grouped or derived attributes are found; lists any column it can't find in Read details; settles on first load like Value Matrix.
 - **1.5.15** – **Value Matrix** and **Cost vs Return**: on first load, wait until two reads of MicroStrategy's data a second apart agree, then keep checking its in-memory data (no scrolling) for a minute and redraw if it changed – fixes a partial or blank first load that Refresh used to fix.
 - **1.5.14** – **Value Matrix** and **Cost vs Return** get the MicroStrategy data reader, page lock, complete-grid check and total-row handling.
 - **1.5.14** – **Segment Change Finder** and **Time Series Stack** (1.5.9): when MicroStrategy hasn't filled in row labels yet, scroll the grid's own box through once (never the page), restore it, and read again.
