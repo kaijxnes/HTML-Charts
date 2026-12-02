@@ -105,6 +105,75 @@ The snippet adds a placeholder `<div data-chart-embed="…">` and loads the char
 
 Charts look for generic headers (`Month Key`, `Metric 1`, `Dimension A`, …). To use your own header names, map them on the placeholder with `data-columns='{"v12":"Your Header"}'`. `data-labels` changes only the names shown on screen, and `data-title` changes the heading. `data-date-format` pins how dates are written in the grid (tokens `YYYY YY MMMM MMM MM M DD D ww`; anything else is matched as written). Without it the format is detected. `data-hide-while-reading="false"` keeps a big grid visible while the chart scrolls it to read every row.
 
+## Running charts in MicroStrategy – what we've learnt
+
+Notes from getting these charts working in real MicroStrategy dashboards. Each one gives the symptom, the cause and the fix, so the same problems don't have to be solved twice. They also apply to custom charts written in the same style.
+
+### Recommended snippet settings
+
+```html
+<div data-chart-embed="…" style="height:100%;overflow:hidden"
+     data-columns='{…your headers…}'
+     data-read="model"
+     data-refresh="manual"
+     data-hide-while-reading="false"></div>
+```
+
+- `data-read="model"`: read MicroStrategy's in-memory data only, and never scroll the grid.
+- `data-refresh="manual"`: read once when the page loads, then only when *Refresh data* is pressed.
+- `data-hide-while-reading="false"`: never hide the grid.
+- `overflow:hidden` on the placeholder: the chart can never push the container bigger than its box.
+
+### Getting the chart onto the page
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Blank container, or nothing happens | The HTML container is set to iFrame, so the code can't see the dashboard | Set the container to **HTML Text** |
+| Script gives a 404 although the file is live | The browser or MicroStrategy cached an earlier 404 | Add a cache-buster to the URL (`?v=2`, `?v=3`, …), or paste the whole script inline in a `<script>` tag so nothing is fetched |
+| Script blocked after a chart was changed | The SRI hash no longer matches the file | Published files never change. Every change ships as a new versioned file with a new hash, and old versions stay online |
+
+### Reading the data
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Only ~50 rows read from a grid of thousands | MicroStrategy only draws the rows on screen, so reading the page gives a fraction | Read MicroStrategy's own data instead: every grid's full result is in memory at `mstrmojo.all[id].gridData`, and reading it is exact with no scrolling. Use `data-read="model"` |
+| Grid keeps scrolling by itself, endlessly | The fallback reader scrolls the grid to load rows, and a retry loop kept doing it | `data-read="model"` never scrolls, and manual refresh stops retry loops |
+| Random days missing | Merged header cells and scroll timing in the on-screen reader | Same: read the in-memory data |
+| Only the first few dates show, but Read details says every row was read | MicroStrategy fills in a row's labels (date, name) only once that row has been drawn, so undrawn rows have values but no labels | When more than one row has no labels, scroll the grid's **own** box through once (never the page), put it back, and read again ("label warm-up"). Labels can also be taken from the grid's element lists (`gts.row[i].es`) |
+| Chart shows partial data until you press Refresh | The grid wasn't fully loaded yet; check `gridData.rw.row.tc` (total rows) against the rows present | Wait until every row is loaded ("Waiting for the whole grid… x of y rows") |
+| Partial, wrong or blank on first load; Refresh fixes it | The dashboard is still loading or applying filters when the chart first reads | Read twice, a second apart, and only draw once both agree. Then re-check the in-memory data (no scrolling) for a minute after loading and after each Refresh, and redraw only if it changed |
+| First date or month hugely inflated | The grand-total row has no labels of its own, so it got attached to the row above | Skip rows labelled *Total* and rows with no labels. Also drop a row whose value equals the sum of all the others |
+| Chart refuses to load: "rows don't add up to the total" | Unique counts (players, customers), averages and rates never add up to their total row | The totals check is a note in Read details, never a block |
+| A column isn't found although the header looks right | Grouped or derived attributes (e.g. `Name(Group)`) can be stored under a slightly different name, or an internal ID, from what the header shows | Match exactly first, then ignoring spaces and punctuation, then ignoring a bracketed suffix. Check the displayed names (`gts.row[i].n`) as well as the stored ones (`gsi.rows[i].n`). Read details lists the grid's real column names when one is missing |
+| Dates read wrongly, or a year is missing | Formats like `22/11` have no year | Pin `data-date-format="DD/MM"`. The year is taken as the most recent one that keeps the date out of the future |
+| A count metric shows a huge total | Daily uniques summed across days double-count people | `data-average='["v2"]'` (Time Series Stack) shows that metric as a daily or monthly average |
+| Crash: "Cannot read properties of undefined" | A chart expected a field (e.g. `periods`, `hasCost`) that the in-memory reader didn't return | The reader returns the same shape as the on-screen reader, with the same fields |
+
+### Stopping the page jumping around
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Whole page bounces up and down; toolbar cut off | Reading the grid scrolled the page and the boxes the chart sits in, not just the grid | **Page lock**: a capture-phase scroll listener puts the page (and every box the chart sits in) back where it was, unless the viewer used the wheel, touch, keys or mouse in the last 1.2 seconds |
+| Chart keeps re-reading and redrawing | A MutationObserver plus a timer re-read on every change MicroStrategy made to the page, including changes caused by the chart itself | Read once, then only on *Refresh data* (`data-refresh="manual"`). Redraw only if the data actually changed |
+| Container grows every time the chart draws | The chart's content pushed its box bigger, which made MicroStrategy re-lay the page | `overflow:hidden` and `min-height:0` on the chart's outer box |
+
+### Sizing to the container
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Chart sits small in the top-left corner, with white space bottom and right; the chart's frame fills the box but the plot doesn't | MicroStrategy zooms the whole dashboard to fit the screen with a CSS `transform: scale()`. Chart.js measures its box with `getBoundingClientRect()`, which returns zoomed on-screen pixels, so the zoom is applied twice | Turn off Chart.js's own resizing (`responsive: false`) and size it yourself from the box's layout size: `chart.resize(box.clientWidth, box.clientHeight)`. Re-run on a `ResizeObserver` and a few times in the first seconds after load. `clientWidth` and `clientHeight` ignore the zoom |
+| Chart drawn very short with a gap underneath | `height:100%` resolved to "as small as possible" because a box around the code had no set height | The outer box is a flex column with `height:100%`; the plot area is `flex: 1 1 0; min-height: 200px; min-width: 0` |
+| Trying to size the chart from the container's on-screen size made it worse | `getBoundingClientRect()` sizes are zoomed, but CSS sizes are not, so setting one from the other is wrong by the zoom factor | Don't set CSS sizes from `getBoundingClientRect()` inside MicroStrategy. Use `clientWidth`/`clientHeight`/`offsetWidth` |
+
+Fixed so far in: the custom Value Curve (paste-in). Library charts that use Chart.js don't have this yet.
+
+### Debugging checklist
+
+1. Open **Read details** on the chart and press **Copy**. It shows which grid was used, how many rows were read out of how many in the grid, any total rows skipped, and any column it couldn't find, with the grid's real column names.
+2. "No grid matched": compare the names it lists with your `data-columns`. Spaces and capitals don't matter.
+3. Run a probe in a spare HTML container to list `mstrmojo.all` grids and their `gsi.rows` and metric names. That's how the in-memory reader was worked out.
+4. If something only goes wrong on first load, wait a minute (the chart re-checks by itself) or press *Refresh data*, then copy Read details.
+
 ## Privacy
 
 The website uses Google Analytics only after a visitor accepts (`assets/consent.js`); the choice can be changed from *Cookie settings* in the footer. The chart scripts contain no analytics and send no data. See [Privacy](https://viz.kaijxnes.com/privacy).
